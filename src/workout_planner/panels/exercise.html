@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exercise demo</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1c1f24; --muted: #5d6570; --line: #e3e6ea; --soft: #f4f6f8;
+    --accent: #2563eb; --warn-bg: #fff4e5; --warn-fg: #8a4b00; --ok-bg: #e8f6ee; --ok-fg: #17663a;
+    color-scheme: light;
+  }
+  [data-theme="dark"] {
+    --bg: #16181c; --fg: #e8eaed; --muted: #9aa3ad; --line: #2c3036; --soft: #1f2227;
+    --accent: #6ea0ff; --warn-bg: #3a2a12; --warn-fg: #ffc77a; --ok-bg: #133022; --ok-fg: #7fd8a4;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #16181c; --fg: #e8eaed; --muted: #9aa3ad; --line: #2c3036; --soft: #1f2227;
+      --accent: #6ea0ff; --warn-bg: #3a2a12; --warn-fg: #ffc77a; --ok-bg: #133022; --ok-fg: #7fd8a4;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .meta { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+  .chip { background: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; font-size: 12px; }
+  .notice { border-radius: 8px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; }
+  .warn { background: var(--warn-bg); color: var(--warn-fg); }
+  .ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .stage { position: relative; background: var(--soft); border: 1px solid var(--line); border-radius: 10px;
+           overflow: hidden; aspect-ratio: 4 / 3; max-width: 420px; }
+  .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transition: opacity .35s; }
+  .stage .label { position: absolute; left: 8px; bottom: 8px; background: rgba(0,0,0,.6); color: #fff;
+                  border-radius: 6px; padding: 1px 8px; font-size: 12px; }
+  .controls { display: flex; gap: 8px; margin: 8px 0 16px; flex-wrap: wrap; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--soft); color: var(--fg);
+           border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  ol { padding-left: 20px; margin: 0; }
+  li { margin-bottom: 6px; }
+  h2 { font-size: 14px; margin: 16px 0 6px; }
+  .empty { color: var(--muted); }
+  .credit { color: var(--muted); font-size: 11px; margin-top: 16px; }
+</style>
+</head>
+<body>
+<div id="app"><p class="empty">Loading the exercise…</p></div>
+<script>
+/*BRIDGE*/
+
+let timer = null;
+
+function render(data, error) {
+  const app = document.getElementById("app");
+  clearInterval(timer);
+  if (error) { app.replaceChildren(el("p", { class: "notice warn" }, error)); return; }
+
+  const rehab = data.rehab_item;
+  const parts = [
+    el("h1", {}, data.name),
+    el("div", { class: "meta" },
+      [data.kind, data.equipment, (data.muscles || []).slice(0, 4).join(", ")].filter(Boolean).join(" · ")),
+  ];
+  if (data.restricted_by && data.restricted_by.length) {
+    parts.push(el("p", { class: "notice warn" },
+      `Restricted right now (${data.restricted_by.join(", ")}).` +
+      (rehab && rehab.status === "approved" ? " Allowed as an approved rehab item." : " Not to be scheduled.")));
+  }
+  if (rehab) {
+    const dose = [rehab.sets && `${rehab.sets} sets`, rehab.reps, `${rehab.times_per_week}× a week`].filter(Boolean).join(" · ");
+    parts.push(el("p", { class: `notice ${rehab.status === "approved" ? "ok" : "warn"}` },
+      `Rehab: ${rehab.status}. ${dose}.`, rehab.status_note ? ` ${rehab.status_note}` : "", rehab.notes ? ` Note: ${rehab.notes}` : ""));
+  }
+  if (data.tags && data.tags.length) {
+    parts.push(el("div", { class: "chips" }, data.tags.map((t) => el("span", { class: "chip" }, t.replaceAll("_", " ")))));
+  }
+
+  const images = data.images || [];
+  if (images.length) {
+    const frames = images.map((src, i) => el("img", { src, alt: `${data.name}, ${i === 0 ? "start" : "end"} position`, style: `opacity:${i === 0 ? 1 : 0}` }));
+    const label = el("span", { class: "label" }, "Start");
+    let index = 0;
+    let playing = images.length > 1;
+    const show = (i) => {
+      index = i;
+      frames.forEach((f, j) => (f.style.opacity = j === i ? 1 : 0));
+      label.textContent = i === 0 ? "Start" : (i === frames.length - 1 ? "End" : `Step ${i + 1}`);
+    };
+    const tick = () => show((index + 1) % frames.length);
+    const toggle = el("button", {}, "Pause");
+    toggle.addEventListener("click", () => {
+      playing = !playing;
+      toggle.textContent = playing ? "Pause" : "Play";
+      clearInterval(timer);
+      if (playing) timer = setInterval(tick, 1100);
+    });
+    parts.push(el("div", { class: "stage" }, frames, label));
+    const controls = el("div", { class: "controls" });
+    if (images.length > 1) {
+      controls.append(toggle,
+        el("button", { onclick: () => { playing && toggle.click(); show(0); } }, "Start position"),
+        el("button", { onclick: () => { playing && toggle.click(); show(frames.length - 1); } }, "End position"));
+      timer = setInterval(tick, 1100);
+    }
+    if (data.video_url) controls.append(el("button", { class: "primary", onclick: () => bridge.openLink(data.video_url) }, "▶ Watch video"));
+    parts.push(controls);
+  } else if (data.video_url) {
+    parts.push(el("div", { class: "controls" }, el("button", { class: "primary", onclick: () => bridge.openLink(data.video_url) }, "▶ Watch video")));
+  } else {
+    parts.push(el("p", { class: "empty" }, "No demo yet. Ask Claude to add a video link to this exercise."));
+  }
+
+  parts.push(el("h2", {}, "How to do it"));
+  const steps = data.instructions || [];
+  parts.push(steps.length ? el("ol", {}, steps.map((s) => el("li", {}, s))) : el("p", { class: "empty" }, "No steps saved yet."));
+  if (data.notes) parts.push(el("h2", {}, "Notes"), el("p", {}, data.notes));
+  if (data.credit) parts.push(el("p", { class: "credit" }, data.credit));
+  app.replaceChildren(...parts);
+}
+
+bridge.start(render);
+</script>
+</body>
+</html>

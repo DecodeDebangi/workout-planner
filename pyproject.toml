@@ -1,0 +1,24 @@
+[project]
+name = "workout-planner"
+version = "0.1.0"
+description = "Plan workouts and rehab around office hours by chatting with Claude. Local SQLite, no API keys."
+authors = [
+    { name = "Debangi", email = "debangiofficial@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "mcp==2.3.0",
+]
+
+[project.scripts]
+workout-planner = "workout_planner.server:main"
+workout-planner-admin = "workout_planner.admin:main"
+
+[build-system]
+requires = ["uv_build>=0.12.17,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Week plan</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1c1f24; --muted: #5d6570; --line: #e3e6ea; --soft: #f4f6f8; --busy: #d9dde2;
+    --planned: #2563eb; --done: #16a34a; --partial: #d97706; --skipped: #9aa3ad; --today: #eef3ff;
+    color-scheme: light;
+  }
+  [data-theme="dark"] {
+    --bg: #16181c; --fg: #e8eaed; --muted: #9aa3ad; --line: #2c3036; --soft: #1f2227; --busy: #353a41;
+    --planned: #5b8def; --done: #34c06a; --partial: #e9a23b; --skipped: #6b737d; --today: #1d2533;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #16181c; --fg: #e8eaed; --muted: #9aa3ad; --line: #2c3036; --soft: #1f2227; --busy: #353a41;
+      --planned: #5b8def; --done: #34c06a; --partial: #e9a23b; --skipped: #6b737d; --today: #1d2533;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 2px; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+  .day { display: grid; grid-template-columns: 74px 1fr; gap: 10px; padding: 8px 6px; border-top: 1px solid var(--line); }
+  .day.today { background: var(--today); border-radius: 8px; }
+  .name { font-weight: 600; font-size: 13px; }
+  .date { color: var(--muted); font-size: 11px; }
+  .track { position: relative; height: 22px; background: var(--soft); border-radius: 6px; overflow: hidden; }
+  .block { position: absolute; top: 0; bottom: 0; }
+  .block.busy { background: var(--busy); }
+  .block.session { top: 3px; bottom: 3px; border-radius: 4px; }
+  .hours { position: relative; height: 14px; font-size: 10px; color: var(--muted); margin-left: 84px; }
+  .hours span { position: absolute; transform: translateX(-50%); }
+  .list { margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; }
+  .list li { margin: 2px 0; }
+  .status { font-size: 11px; color: var(--muted); }
+  .symptom { font-size: 12px; color: var(--muted); }
+  h2 { font-size: 14px; margin: 18px 0 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  .short { color: var(--partial); font-weight: 600; }
+  .warn { background: #fff4e5; color: #8a4b00; border-radius: 8px; padding: 8px 12px; }
+</style>
+</head>
+<body>
+<div id="app"><p class="sub">Loading the week…</p></div>
+<script>
+/*BRIDGE*/
+
+const COLORS = { planned: "var(--planned)", done: "var(--done)", partial: "var(--partial)", skipped: "var(--skipped)" };
+const minutes = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+
+function render(data, error) {
+  const app = document.getElementById("app");
+  if (error) { app.replaceChildren(el("p", { class: "warn" }, error)); return; }
+
+  const [winStart, winEnd] = data.day_window.split("–").map(minutes);
+  const span = winEnd - winStart;
+  const pct = (t) => Math.max(0, Math.min(100, ((minutes(t) - winStart) / span) * 100));
+  const place = (start, end) => `left:${pct(start)}%;width:${Math.max(pct(end) - pct(start), 0.8)}%`;
+
+  const sessionCount = data.days.reduce((n, d) => n + d.sessions.length, 0);
+  const parts = [
+    el("h1", {}, `Week of ${data.days[0].date}`),
+    el("div", { class: "sub" }, `${sessionCount} session${sessionCount === 1 ? "" : "s"} · day window ${data.day_window}` +
+      (data.active_restrictions.length ? ` · restricted: ${data.active_restrictions.join(", ").replaceAll("_", " ")}` : "")),
+    el("div", { class: "legend" },
+      el("span", {}, el("span", { class: "swatch", style: "background:var(--busy)" }), "busy"),
+      ...Object.entries(COLORS).map(([k, c]) => el("span", {}, el("span", { class: "swatch", style: `background:${c}` }), k))),
+  ];
+
+  const hours = el("div", { class: "hours" });
+  for (let h = Math.ceil(winStart / 60); h * 60 <= winEnd; h += 3) {
+    const t = `${String(h).padStart(2, "0")}:00`;
+    hours.append(el("span", { style: `left:${pct(t)}%` }, t));
+  }
+  parts.push(hours);
+
+  for (const day of data.days) {
+    const track = el("div", { class: "track" },
+      day.busy.map((b) => el("div", { class: "block busy", title: `${b.label} ${b.start}–${b.end}`, style: place(b.start, b.end) })),
+      day.sessions.map((s) => el("div", { class: "block session", title: `${s.title} ${s.start}–${s.end} (${s.status})`,
+        style: `${place(s.start, s.end)};background:${COLORS[s.status]}` })));
+    const details = el("ul", { class: "list" },
+      day.sessions.map((s) => el("li", {}, `${s.start}–${s.end} `, el("strong", {}, s.title), " ",
+        el("span", { class: "status" }, `${s.status} · ${s.exercises.map((e) => e.name).join(", ")}`))),
+      day.symptoms.map((x) => el("li", { class: "symptom" }, `${x.area}: pain ${x.pain}/10, swelling ${x.swelling}${x.note ? ` · ${x.note}` : ""}`)));
+    parts.push(el("div", { class: `day${day.date === data.today ? " today" : ""}` },
+      el("div", {}, el("div", { class: "name" }, day.weekday.slice(0, 3)), el("div", { class: "date" }, day.date.slice(5))),
+      el("div", {}, track, details)));
+  }
+
+  if (data.rehab_coverage.length) {
+    parts.push(el("h2", {}, "Rehab this week"),
+      el("table", {},
+        el("tr", {}, el("th", {}, "Exercise"), el("th", {}, "Target"), el("th", {}, "Planned"), el("th", {}, "Done")),
+        data.rehab_coverage.map((r) => el("tr", {},
+          el("td", {}, r.name), el("td", {}, r.target_per_week),
+          el("td", { class: r.scheduled < r.target_per_week ? "short" : "" }, r.scheduled), el("td", {}, r.done)))));
+  }
+  app.replaceChildren(...parts);
+}
+
+bridge.start(render);
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+# Real health data must never be committed.
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+backups/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+dist/
+
+# macOS
+.DS_Store
+
+# Private working notes, kept locally only
+PLAN.md
