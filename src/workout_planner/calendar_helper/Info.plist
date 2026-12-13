@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>local.workout-planner.calendar</string>
+    <key>CFBundleName</key>
+    <string>Workout Planner</string>
+    <key>CFBundleDisplayName</key>
+    <string>Workout Planner</string>
+    <key>CFBundleExecutable</key>
+    <string>CalendarHelper</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Workout Planner reads your busy times so workouts don't clash with meetings, and adds your planned sessions to a Workouts calendar.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Workout Planner reads your busy times so workouts don't clash with meetings, and adds your planned sessions to a Workouts calendar.</string>
+</dict>
+</plist>

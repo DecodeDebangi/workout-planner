@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from workout_planner.calendar import Calendar
 from workout_planner.config import Settings
 from workout_planner.db import connect, migrate, transaction
 from workout_planner.errors import PlannerError
@@ -27,10 +28,20 @@ REHAB_STATUSES = ("proposed", "approved", "paused", "stopped")
 SESSION_STATUSES = ("planned", "done", "partial", "skipped")
 SWELLING = ("none", "mild", "moderate", "severe")
 SETTING_KEYS = ("day_start", "day_end", "min_slot_minutes", "planning_notes")
+CALENDAR_FRESH = timedelta(minutes=15)
+STATUS_MARK = {"planned": "", "done": "✓ ", "partial": "◐ ", "skipped": "✗ "}
 
 
 def _json_list(text: str) -> list:
     return json.loads(text) if text else []
+
+
+def _dose(exercise: dict[str, Any]) -> str:
+    sets, reps, load = exercise.get("sets"), exercise.get("reps"), exercise.get("load")
+    text = f"{sets}×{reps}" if sets and reps else reps or (f"{sets} sets" if sets else "")
+    if load:
+        text = f"{text} @ {load}".strip()
+    return f" — {text}" if text else ""
 
 
 def _weekday_name(day: date) -> str:
@@ -38,9 +49,12 @@ def _weekday_name(day: date) -> str:
 
 
 class Storage:
-    def __init__(self, settings: Settings, now: Callable[[], datetime] = datetime.now) -> None:
+    def __init__(
+        self, settings: Settings, now: Callable[[], datetime] = datetime.now, calendar: Calendar | None = None
+    ) -> None:
         self.settings = settings
         self._now = now
+        self.calendar = calendar
         migrate(settings.db_path, settings.local_backup_dir)
         self._load_library()
 
@@ -203,7 +217,7 @@ class Storage:
             " ORDER BY start_time",
             (day.weekday(), day.isoformat(), day.isoformat()),
         )
-        return [
+        busy = [
             {
                 "label": row["label"],
                 "start": parse_time(row["start_time"]) - row["buffer_minutes"],
@@ -211,6 +225,17 @@ class Storage:
             }
             for row in rows
         ]
+        busy += [
+            {
+                "label": f"{row['title']} ({row['calendar']} calendar)",
+                "start": parse_time(row["start_time"]),
+                "end": parse_time(row["end_time"]),
+            }
+            for row in conn.execute(
+                "SELECT * FROM calendar_busy WHERE on_date = ? ORDER BY start_time", (day.isoformat(),)
+            )
+        ]
+        return sorted(busy, key=lambda block: block["start"])
 
     def _sessions_on(self, conn: sqlite3.Connection, day: date, exclude_id: int | None = None) -> list[dict]:
         rows = conn.execute(
@@ -231,6 +256,7 @@ class Storage:
         first = parse_date(start_date, self.today(), "start_date")
         check_range(days, "days", 1, 31)
         now = self._now()
+        warning = self._refresh_busy(max(first, now.date()), first + timedelta(days=days - 1))
         result = []
         with self._db() as conn:
             settings = self._settings(conn)
@@ -261,7 +287,251 @@ class Storage:
                         if min(b, day_end) - a >= minimum
                     ],
                 })
-        return {"min_minutes": minimum, "days": result, "note": "Busy blocks include their buffers."}
+        return self._with_warnings(
+            {"min_minutes": minimum, "days": result, "note": "Busy blocks include their buffers."}, warning
+        )
+
+    @staticmethod
+    def _with_warnings(result: dict[str, Any], *warnings: str | None) -> dict[str, Any]:
+        found = [warning for warning in warnings if warning]
+        if found:
+            result["calendar_warnings"] = found
+        return result
+
+    # -- Mac Calendar -----------------------------------------------------------------------
+
+    def _calendar_config(self, conn: sqlite3.Connection) -> dict[str, Any]:
+        settings = self._settings(conn)
+        return {
+            "read": json.loads(settings["calendar_read"]),
+            "write": settings["calendar_write"] == "1",
+            "alert_minutes": int(settings["calendar_alert_minutes"]),
+            "workout_calendar_id": settings["workout_calendar_id"] or None,
+        }
+
+    def _refresh_busy(self, first: date, last: date, force: bool = False) -> str | None:
+        """Re-read busy times for days not read in the last 15 minutes. Returns a warning rather than failing."""
+        if self.calendar is None or last < first:
+            return None
+        with self._db() as conn:
+            config = self._calendar_config(conn)
+            if not config["read"]:
+                return None
+            days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
+            if not force:
+                fresh = {
+                    row[0] for row in conn.execute(
+                        "SELECT on_date FROM calendar_synced_days WHERE on_date BETWEEN ? AND ? AND synced_at >= ?",
+                        (first.isoformat(), last.isoformat(), (self._now() - CALENDAR_FRESH).isoformat()),
+                    )
+                }
+                days = [day for day in days if day.isoformat() not in fresh]
+                if not days:
+                    return None
+        first, last = days[0], days[-1]
+        try:
+            events = self.calendar.events(
+                [entry["id"] for entry in config["read"]],
+                f"{first.isoformat()}T00:00",
+                f"{(last + timedelta(days=1)).isoformat()}T00:00",
+            )
+        except PlannerError as error:
+            return f"Couldn't read the calendar, so recent meetings may be missing: {error}"
+        rows = []
+        for event in events:
+            if event.get("all_day") or event.get("free") or event.get("declined"):
+                continue
+            start, end = datetime.fromisoformat(event["start"]), datetime.fromisoformat(event["end"])
+            day = max(start.date(), first)
+            while day <= min(end.date(), last):
+                opens = start.hour * 60 + start.minute if start.date() == day else 0
+                closes = end.hour * 60 + end.minute if end.date() == day else 24 * 60 - 1
+                if closes > opens:
+                    rows.append((day.isoformat(), format_time(opens), format_time(closes),
+                                 (event.get("title") or "Busy")[:120], event.get("calendar") or "Calendar"))
+                day += timedelta(days=1)
+        stamp = self._now().isoformat()
+        with self._db() as conn, transaction(conn):
+            conn.execute(
+                "DELETE FROM calendar_busy WHERE on_date BETWEEN ? AND ?", (first.isoformat(), last.isoformat())
+            )
+            conn.executemany(
+                "INSERT INTO calendar_busy (on_date, start_time, end_time, title, calendar) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO calendar_synced_days (on_date, synced_at) VALUES (?, ?)",
+                [((first + timedelta(days=n)).isoformat(), stamp) for n in range((last - first).days + 1)],
+            )
+        return None
+
+    def _push_calendar(self) -> str | None:
+        """Write pending sessions to the Workouts calendar. Returns a warning rather than failing."""
+        if self.calendar is None:
+            return None
+        with self._db() as conn:
+            config = self._calendar_config(conn)
+            if not config["write"]:
+                return None
+            deletes = [row[0] for row in conn.execute("SELECT event_id FROM calendar_deletions")]
+            now = self._now()
+            upserts = []
+            for row in conn.execute("SELECT * FROM sessions WHERE calendar_pending = 1"):
+                session = self._session(conn, row)
+                start = datetime.fromisoformat(f"{row['on_date']}T{row['start_time']}")
+                lines = [f"• {e['name']}{_dose(e)}" for e in session["exercises"]]
+                if row["log_note"]:
+                    lines += ["", row["log_note"]]
+                lines += ["", f"Planned with workout-planner (session {row['id']})."]
+                upserts.append({
+                    "key": str(row["id"]),
+                    "event_id": row["calendar_event_id"],
+                    "title": STATUS_MARK[row["status"]] + row["title"],
+                    "start": f"{row['on_date']}T{row['start_time']}",
+                    "end": f"{row['on_date']}T{session['end']}",
+                    "notes": "\n".join(lines),
+                    "alert_minutes": config["alert_minutes"] if row["status"] == "planned" and start > now else None,
+                })
+        if not upserts and not deletes:
+            return None
+        try:
+            result = self.calendar.apply(config["workout_calendar_id"], upserts, deletes)
+        except PlannerError as error:
+            return f"Saved here, but the Workouts calendar wasn't updated ({error}). It retries on the next change or sync_calendar."
+        with self._db() as conn, transaction(conn):
+            for key, event_id in result.get("events", {}).items():
+                conn.execute(
+                    "UPDATE sessions SET calendar_event_id = ?, calendar_pending = 0 WHERE id = ?", (event_id, int(key))
+                )
+            conn.executemany("DELETE FROM calendar_deletions WHERE event_id = ?", [(e,) for e in deletes])
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'workout_calendar_id'", (result.get("calendar_id") or "",)
+            )
+        return None
+
+    def _mark_for_calendar(self, conn: sqlite3.Connection, session_id: int) -> None:
+        if self._calendar_config(conn)["write"]:
+            conn.execute("UPDATE sessions SET calendar_pending = 1 WHERE id = ?", (session_id,))
+
+    def _require_calendar(self) -> None:
+        if self.calendar is None:
+            raise PlannerError("Calendar sync isn't available in this setup (it needs macOS).")
+
+    def calendar_status(self) -> dict[str, Any]:
+        if self.calendar is None:
+            return {"available": False, "note": "Calendar sync needs macOS."}
+        with self._db() as conn:
+            config = self._calendar_config(conn)
+            pending = conn.execute("SELECT count(*) FROM sessions WHERE calendar_pending = 1").fetchone()[0]
+            last = conn.execute("SELECT max(synced_at) FROM calendar_synced_days").fetchone()[0]
+        result: dict[str, Any] = {
+            "reading_busy_times_from": [entry["title"] for entry in config["read"]],
+            "writing_sessions_to_workouts_calendar": config["write"],
+            "alert_minutes_before": config["alert_minutes"],
+            "sessions_waiting_to_be_written": pending,
+            "last_read": last,
+        }
+        try:
+            result["access"] = self.calendar.status()
+            if result["access"] == "full":
+                result["available_calendars"] = [
+                    {"title": c["title"], "account": c["account"]} for c in self.calendar.calendars()
+                ]
+        except PlannerError as error:
+            result["access"] = "unavailable"
+            result["problem"] = str(error)
+        return result
+
+    def set_calendar_sync(
+        self,
+        read_calendars: list[str] | None = None,
+        write_sessions: bool | None = None,
+        alert_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        self._require_calendar()
+        access = self.calendar.status()
+        if access == "not_determined":
+            access = self.calendar.request_access()
+        if access != "full":
+            raise PlannerError(
+                "No access to Calendar. Turn on Workout Planner in System Settings > Privacy & Security > "
+                "Calendars (full access), then try again."
+            )
+        updates: dict[str, str] = {}
+        with self._db() as conn:
+            config = self._calendar_config(conn)
+            if read_calendars is not None:
+                available = self.calendar.calendars()
+                chosen = []
+                for wanted in read_calendars:
+                    matches = [c for c in available if wanted in (c["id"], c["title"])] or [
+                        c for c in available if c["title"].lower() == wanted.strip().lower()
+                    ]
+                    if not matches:
+                        names = ", ".join(sorted({c["title"] for c in available}))
+                        raise PlannerError(f"No calendar called {wanted!r}. Calendars on this Mac: {names}.")
+                    if len(matches) > 1:
+                        accounts = ", ".join(c["account"] for c in matches)
+                        raise PlannerError(f"More than one calendar is called {wanted!r} (accounts: {accounts}).")
+                    if matches[0]["id"] == config["workout_calendar_id"]:
+                        raise PlannerError("That's the Workouts calendar sessions are written to; it can't also be read as busy time.")
+                    chosen.append({k: matches[0][k] for k in ("id", "title", "account")})
+                updates["calendar_read"] = json.dumps(chosen)
+            if write_sessions is not None:
+                updates["calendar_write"] = "1" if write_sessions else "0"
+            if alert_minutes is not None:
+                updates["calendar_alert_minutes"] = str(check_range(alert_minutes, "alert_minutes", 0, 240))
+            if not updates:
+                raise PlannerError("Nothing to change.")
+            with transaction(conn):
+                conn.executemany("UPDATE settings SET value = ? WHERE key = ?", [(v, k) for k, v in updates.items()])
+                if "calendar_read" in updates:
+                    conn.execute("DELETE FROM calendar_busy")
+                    conn.execute("DELETE FROM calendar_synced_days")
+                if self._calendar_config(conn)["write"] and ({"calendar_write", "calendar_alert_minutes"} & set(updates)):
+                    conn.execute(
+                        "UPDATE sessions SET calendar_pending = 1 WHERE on_date >= ? AND status = 'planned'",
+                        (self.today().isoformat(),),
+                    )
+        warnings = (
+            self._refresh_busy(self.today(), self.today() + timedelta(days=13), force=True),
+            self._push_calendar(),
+        )
+        return self._with_warnings(self.calendar_status(), *warnings)
+
+    def sync_calendar(self, start_date: str | None = None, days: int = 14) -> dict[str, Any]:
+        self._require_calendar()
+        first = max(parse_date(start_date, self.today(), "start_date"), self.today())
+        check_range(days, "days", 1, 62)
+        last = first + timedelta(days=days - 1)
+        read_warning = self._refresh_busy(first, last, force=True)
+        write_warning = self._push_calendar()
+        with self._db() as conn:
+            imported = conn.execute(
+                "SELECT count(*) FROM calendar_busy WHERE on_date BETWEEN ? AND ?", (first.isoformat(), last.isoformat())
+            ).fetchone()[0]
+            clashes = self._clashes(conn, first, last)
+        return self._with_warnings(
+            {"range": f"{first.isoformat()} to {last.isoformat()}", "busy_events": imported, "clashes": clashes},
+            read_warning, write_warning,
+        )
+
+    def _clashes(self, conn: sqlite3.Connection, first: date, last: date) -> list[dict[str, Any]]:
+        """Planned sessions that now overlap busy time, such as a meeting added after planning."""
+        found = []
+        for row in conn.execute(
+            "SELECT id, on_date, start_time, duration_minutes, title FROM sessions"
+            " WHERE status = 'planned' AND on_date BETWEEN ? AND ? ORDER BY on_date, start_time",
+            (first.isoformat(), last.isoformat()),
+        ):
+            start = parse_time(row["start_time"])
+            end = start + row["duration_minutes"]
+            hits = [b["label"] for b in self._busy_on(conn, date.fromisoformat(row["on_date"]))
+                    if start < b["end"] and b["start"] < end]
+            if hits:
+                found.append({"session_id": row["id"], "date": row["on_date"], "start": row["start_time"],
+                              "title": row["title"], "clashes_with": hits})
+        return found
 
     # -- exercises --------------------------------------------------------------------------
 
@@ -720,6 +990,7 @@ class Storage:
         title = clean_text(title, "title", 100, required=True)
         if not exercises:
             raise PlannerError("A session needs at least one exercise.")
+        read_warning = self._refresh_busy(day, day)
         with self._db() as conn:
             with transaction(conn):
                 items, warnings = self._validate_session(conn, day, start, duration_minutes, exercises)
@@ -733,8 +1004,9 @@ class Storage:
                     " VALUES (?, ?, ?, ?, ?, ?)",
                     [(session_id, *item) for item in items],
                 )
+                self._mark_for_calendar(conn, session_id)
             session = self._session(conn, self._get_session_row(conn, session_id))
-        return {"session": session, "warnings": warnings}
+        return self._with_warnings({"session": session, "warnings": warnings}, read_warning, self._push_calendar())
 
     def update_session(
         self,
@@ -762,6 +1034,7 @@ class Storage:
                 ]
             if not exercises:
                 raise PlannerError("A session needs at least one exercise. Use delete_session to remove it.")
+            read_warning = self._refresh_busy(day, day)
             with transaction(conn):
                 items, warnings = self._validate_session(conn, day, start, duration, exercises, session_id)
                 conn.execute(
@@ -774,15 +1047,22 @@ class Storage:
                     " VALUES (?, ?, ?, ?, ?, ?)",
                     [(session_id, *item) for item in items],
                 )
+                self._mark_for_calendar(conn, session_id)
             session = self._session(conn, self._get_session_row(conn, session_id))
-        return {"session": session, "warnings": warnings}
+        return self._with_warnings({"session": session, "warnings": warnings}, read_warning, self._push_calendar())
 
     def delete_session(self, session_id: int) -> dict[str, Any]:
         with self._db() as conn:
             row = self._get_session_row(conn, session_id)
             with transaction(conn):
                 conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-        return {"deleted": session_id, "title": row["title"], "date": row["on_date"]}
+                if row["calendar_event_id"]:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO calendar_deletions (event_id) VALUES (?)", (row["calendar_event_id"],)
+                    )
+        return self._with_warnings(
+            {"deleted": session_id, "title": row["title"], "date": row["on_date"]}, self._push_calendar()
+        )
 
     def log_session(
         self,
@@ -825,8 +1105,9 @@ class Storage:
                     )
                 if pain is not None:
                     self._insert_symptoms(conn, day, area, pain, swelling or "none", note, session_id)
+                self._mark_for_calendar(conn, session_id)
             session = self._session(conn, self._get_session_row(conn, session_id))
-        return {"session": session}
+        return self._with_warnings({"session": session}, self._push_calendar())
 
     def _insert_symptoms(
         self, conn: sqlite3.Connection, day: date, area: str, pain: int, swelling: str,
@@ -859,6 +1140,7 @@ class Storage:
         monday = parse_date(any_date, self.today(), "date")
         monday -= timedelta(days=monday.weekday())
         sunday = monday + timedelta(days=6)
+        warning = self._refresh_busy(max(monday, self.today()), sunday)
         with self._db() as conn:
             settings = self._settings(conn)
             days = []
@@ -908,14 +1190,16 @@ class Storage:
                 )
             ]
             restrictions = sorted(self._active_restrictions(conn, self.today()))
-        return {
+            clashes = self._clashes(conn, max(monday, self.today()), sunday)
+        return self._with_warnings({
             "week": f"{monday.isoformat()} to {sunday.isoformat()}",
             "today": self.today().isoformat(),
             "day_window": f"{settings['day_start']}–{settings['day_end']}",
             "days": days,
             "rehab_coverage": coverage,
             "active_restrictions": restrictions,
-        }
+            "clashes": clashes,
+        }, warning)
 
     def progress(self, start_date: str | None = None, end_date: str | None = None) -> dict[str, Any]:
         today = self.today()

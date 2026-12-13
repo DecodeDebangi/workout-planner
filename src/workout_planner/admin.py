@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from workout_planner import backup, setup
+from workout_planner.calendar import APP_NAME, MacCalendar, build_helper
 from workout_planner.config import load_settings
 from workout_planner.errors import PlannerError
 from workout_planner.storage import Storage
@@ -24,6 +25,12 @@ def run_setup(args: argparse.Namespace) -> None:
     settings = load_settings()
     Storage(settings)
     print(f"Database ready at {settings.db_path}.")
+    if sys.platform == "darwin":
+        try:
+            status = build_helper(settings.data_dir / APP_NAME)
+            print(f"Calendar helper: {'built' if status == 'built' else 'up to date'}.")
+        except PlannerError as error:
+            print(f"Calendar helper not built ({error}). Calendar sync won't work until it is.")
     command = setup.server_command()
     desktop = "skipped" if args.skip_desktop else setup.add_to_claude_desktop(
         setup.claude_desktop_config_path(os.environ), command
@@ -44,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     run = commands.add_parser("backup", help="back up now, unless one ran recently")
     run.add_argument("--force", action="store_true", help="back up even if one ran recently")
     commands.add_parser("status", help="show whether backups are working")
+    commands.add_parser("calendar-access", help="build the calendar helper and ask macOS for Calendar access")
     restore = commands.add_parser("restore", help="restore the database from a backup file")
     restore.add_argument("file", type=Path)
     restore.add_argument("--force", action="store_true", help="replace the existing database")
@@ -57,6 +65,13 @@ def main(argv: list[str] | None = None) -> int:
             outcome = backup.run_backup(settings, force=args.force)
             print({"backed_up": f"Backed up to {outcome.path}", "skipped": "Backed up recently; skipped.",
                    "no_database": "No database yet; nothing to back up."}[outcome.status])
+        elif args.command == "calendar-access":
+            app = settings.data_dir / APP_NAME
+            build_helper(app)
+            print("macOS may now ask whether Workout Planner can access your calendars. Choose Allow.")
+            access = MacCalendar(app).request_access()
+            print({"full": "Calendar access granted.", "denied": "Access was denied. Change it in System Settings >"
+                   " Privacy & Security > Calendars."}.get(access, f"Calendar access: {access}."))
         elif args.command == "status":
             for key, value in backup.backup_health(settings).items():
                 print(f"{key}: {value}")

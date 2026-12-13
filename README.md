@@ -8,6 +8,8 @@ It's an [MCP server](https://modelcontextprotocol.io): it adds tools to Claude D
 - Exercises with a movement you aren't cleared for (jumping, deep knee bends, pivoting…) are refused.
 - Rehab is only scheduled once you've told Claude your doctor or physio approved it. Changing the dose of an approved item sends it back for approval.
 
+It can also sync with the Mac's Calendar app: meetings in the calendars you choose block workout time, and planned sessions go into a **Workouts** calendar with a reminder, so they reach your phone through iCloud.
+
 Everything stays in a SQLite file on your Mac. Nothing is sent anywhere, apart from demo images, which load from GitHub when you open an exercise.
 
 **This is a planning aid, not medical advice.** Follow your doctor or physio.
@@ -32,6 +34,7 @@ Then try:
 - "Show me how to do a goblet squat." / "Show me my week."
 - "Skipped today, late meeting. Knee pain 3, a bit swollen. Reshuffle the rest of the week."
 - "How did the last four weeks go?"
+- "Read busy times from my Work calendar and put my sessions in my calendar with a 15-minute reminder."
 
 ## Tools
 
@@ -46,9 +49,27 @@ Then try:
 | `log_session`, `log_symptoms` | Done, partial or skipped; pain 0–10 and swelling |
 | `get_week`, `progress` | The week with rehab coverage; exact counts over a period |
 | `show_exercise`, `show_week` | In-chat panels: a looping start-to-end demo with steps and video, and the week as a timeline |
+| `calendar_status`, `set_calendar_sync`, `sync_calendar` | Mac Calendar: which calendars count as busy, writing sessions to the Workouts calendar, clashes with new meetings |
 | `backup_status` | Whether automatic backups are working |
 
 The panels use MCP Apps. Clients without it still get the same information as text.
+
+## Calendar sync
+
+`setup` builds a small helper app (`Workout Planner Calendar.app`, in the data folder) from `calendar_helper/main.swift` with Apple's Command Line Tools. It runs as its own app, so macOS asks for Calendar access for it alone, not for Claude. To grant access from the terminal:
+
+```bash
+uv run workout-planner-admin calendar-access
+```
+
+Or just ask Claude to turn calendar sync on, and macOS shows the same prompt.
+
+- **Reading:** events in the chosen calendars block time, except all-day events, events marked free and invitations you declined. Busy times are re-read when they're more than 15 minutes old. If a meeting lands on a planned session, `get_week` and `sync_calendar` list it as a clash.
+- **Writing:** sessions go to a Workouts calendar in iCloud (created on first use), with an alert before planned ones. Logging marks them ✓, ◐ or ✗, and moving or deleting a session updates the event. If Calendar can't be reached, the session is still saved and the event is written on the next change or `sync_calendar`.
+- Access is tied to the exact helper build, so when an update changes the helper, macOS asks again.
+- Only calendars in the Calendar app can be read. If your work calendar is only in Outlook or Google on the web, add that account in System Settings > Internet Accounts first.
+
+To stop: ask Claude to stop reading or writing, delete the Workouts calendar in Calendar if you like, and remove Workout Planner in System Settings > Privacy & Security > Calendars.
 
 ## Movement tags
 
@@ -66,7 +87,7 @@ uv run workout-planner-admin restore <file>.db --force
 
 Set `WORKOUT_DB_PATH` or `WORKOUT_BACKUP_DIR` to use other locations.
 
-**To delete everything:** delete that folder, then remove the `workout-planner` entry from Claude Desktop's settings or run `claude mcp remove workout-planner`.
+**To delete everything:** delete that folder (it also holds the calendar helper), then remove the `workout-planner` entry from Claude Desktop's settings or run `claude mcp remove workout-planner`.
 
 ## Development
 
@@ -74,7 +95,7 @@ Set `WORKOUT_DB_PATH` or `WORKOUT_BACKUP_DIR` to use other locations.
 uv run pytest
 ```
 
-Code: `storage.py` holds every rule and all SQL; `server.py` is the tools; `ui.py` and `panels/` are the in-chat panels; `library.py` loads the exercise library and guesses tags.
+Code: `storage.py` holds every rule and all SQL; `server.py` is the tools; `ui.py` and `panels/` are the in-chat panels; `library.py` loads the exercise library and guesses tags; `calendar.py` and `calendar_helper/` are the Mac Calendar bridge. Tests use a fake calendar and never touch the real one.
 
 ## Licence
 

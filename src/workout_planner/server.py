@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from workout_planner.backup import backup_health, run_backup
+from workout_planner.calendar import APP_NAME, MacCalendar
 from workout_planner.config import Settings, load_settings
 from workout_planner.errors import PlannerError
 from workout_planner.storage import Storage
@@ -34,6 +35,12 @@ exercises whose tags are restricted, but library tags are automatic guesses: als
 judgement and the user's notes, and retag an exercise with update_exercise when a tag is wrong.
 - When scheduling or logging warns about pain or swelling, mention it and ask before adding load. \
 You aren't a doctor: suggest checking with their doctor or physio when symptoms get worse.
+
+Mac Calendar: if the user wants it, set_calendar_sync chooses calendars to read busy times from \
+(meetings then block workouts automatically) and can write sessions to a Workouts calendar with \
+an alert. free_slots, get_week and scheduling refresh busy times on their own. When results \
+include clashes (a meeting added after planning), offer to move those sessions. Mention any \
+calendar_warnings.
 
 To show how an exercise is done, call show_exercise; to show the week, call show_week. Take counts \
 and percentages from the tools and don't recalculate them."""
@@ -344,6 +351,40 @@ def create_server(storage: Storage) -> MCPServer:
         rehab done against target, and weekly pain and swelling."""
         return storage.progress(start_date, end_date)
 
+    # -- Mac Calendar --
+
+    @server.tool(annotations=READ_ONLY)
+    @_readable_errors
+    def calendar_status() -> dict[str, Any]:
+        """Whether Calendar access is granted, which calendars are read for busy times, whether sessions are
+        written to the Workouts calendar, and the calendars on this Mac."""
+        return storage.calendar_status()
+
+    @server.tool()
+    @_readable_errors
+    def set_calendar_sync(
+        read_calendars: list[str] | None = None,
+        write_sessions: bool | None = None,
+        alert_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        """Turn on or change Mac Calendar sync. The first time, macOS asks the user to allow access.
+
+        Args:
+            read_calendars: Calendar names whose events count as busy time, such as Work. Replaces the list;
+                [] stops reading. All-day events, events marked free and declined invitations are ignored.
+            write_sessions: Add planned sessions to a Workouts calendar (created if needed) and keep them
+                updated when sessions change or are logged.
+            alert_minutes: Reminder before each planned session; 0 for an alert at the start time.
+        """
+        return storage.set_calendar_sync(read_calendars, write_sessions, alert_minutes)
+
+    @server.tool()
+    @_readable_errors
+    def sync_calendar(start_date: str | None = None, days: int = 14) -> dict[str, Any]:
+        """Re-read busy times now, write any sessions waiting to go to the calendar, and list planned sessions
+        that now clash with something."""
+        return storage.sync_calendar(start_date, days)
+
     @server.tool(annotations=READ_ONLY)
     @_readable_errors
     def backup_status() -> dict[str, Any]:
@@ -363,7 +404,8 @@ def backup_if_due(settings: Settings) -> None:
 
 def main() -> None:
     settings = load_settings()
-    storage = Storage(settings)
+    calendar = MacCalendar(settings.data_dir / APP_NAME) if sys.platform == "darwin" else None
+    storage = Storage(settings, calendar=calendar)
     backup_if_due(settings)
     create_server(storage).run()
 
