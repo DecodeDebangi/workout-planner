@@ -5,6 +5,8 @@ description = "Plan workouts and rehab around office hours by chatting with Clau
 authors = [
     { name = "Debangi", email = "debangiofficial@gmail.com" }
 ]
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
     "mcp==2.3.0",

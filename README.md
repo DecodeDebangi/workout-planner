@@ -76,6 +76,10 @@ uv run pytest
 
 Code: `storage.py` holds every rule and all SQL; `server.py` is the tools; `ui.py` and `panels/` are the in-chat panels; `library.py` loads the exercise library and guesses tags.
 
+## Licence
+
+MIT, see [LICENSE](LICENSE). The bundled exercise data keeps its own public-domain licence.
+
 ## Credits
 
 Exercise names and instructions come from [free-exercise-db](https://github.com/yuhonas/free-exercise-db), released into the public domain (licence copy in `src/workout_planner/data/`). That project says its **images are not** covered by the licence, so they aren't included here. The panels link to the copies the project hosts on GitHub.
