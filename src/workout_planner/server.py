@@ -42,6 +42,19 @@ an alert. free_slots, get_week and scheduling refresh busy times on their own. W
 include clashes (a meeting added after planning), offer to move those sessions. Mention any \
 calendar_warnings.
 
+Recovery and doctor visits:
+- After a workout the user tells you how it went. Log it with log_session if it was planned, or \
+record_workout if not, including pain and swelling when mentioned; log measurements (knee bend, \
+straightening, thigh size) with log_measurement.
+- Whenever the user mentions something their doctor should hear, such as a new or worse symptom, \
+clicking, locking, the knee giving way, a question, or something they're unsure is allowed, save it \
+with add_visit_note and tell them you did. Don't wait to be asked.
+- When an appointment is within 3 days (get_week lists them), offer to prepare for it. To prepare, \
+call visit_report, then give the user a checklist: every talking point from the report, plus your \
+own pointers from the data, grouped by topic. Mention the report file they can show the doctor.
+- After the visit, update_appointment with status done and the outcome, then apply what the doctor \
+said: approve or change rehab items, lift or add restrictions, answer notes with resolve_visit_note.
+
 To show how an exercise is done, call show_exercise; to show the week, call show_week. Take counts \
 and percentages from the tools and don't recalculate them."""
 
@@ -350,6 +363,143 @@ def create_server(storage: Storage) -> MCPServer:
         """Exact counts for a period (default: the last 4 weeks): sessions done, partial, skipped and not logged,
         rehab done against target, and weekly pain and swelling."""
         return storage.progress(start_date, end_date)
+
+    # -- recovery --
+
+    @server.tool()
+    @_readable_errors
+    def set_recovery_profile(
+        surgery_date: str | None = None, procedure: str | None = None,
+        operated_side: Literal["left", "right"] | None = None,
+    ) -> dict[str, Any]:
+        """Save or show the surgery date, the procedure and which knee, used for "week N after surgery" in reports.
+        Call with nothing to just read it."""
+        return storage.set_recovery_profile(surgery_date, procedure, operated_side)
+
+    @server.tool()
+    @_readable_errors
+    def log_measurement(
+        metric: str,
+        value: float,
+        side: Literal["operated", "other"] | None = "operated",
+        unit: str | None = None,
+        on_date: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a recovery measurement and get its trend.
+
+        Args:
+            metric: knee_flexion (degrees bent), extension_deficit (degrees short of straight; 0 = straight),
+                thigh_circumference (cm), knee_circumference (cm, swelling), single_leg_balance (seconds),
+                body_weight (kg), or another name with a unit.
+            value: The number.
+            side: operated or other leg; leave out (null) for whole-body measures like weight.
+            unit: Only for metrics not listed above.
+            on_date: YYYY-MM-DD; leave out for today.
+            note: Who measured it or how, like "physio, goniometer".
+        """
+        return storage.log_measurement(metric, value, side, unit, on_date, note)
+
+    @server.tool(annotations=READ_ONLY)
+    @_readable_errors
+    def measurement_history(
+        metric: str | None = None, start_date: str | None = None, end_date: str | None = None
+    ) -> dict[str, Any]:
+        """Measurements over time per metric and leg: every entry, first, latest, change and whether it's better or worse."""
+        return storage.measurement_history(metric, start_date, end_date)
+
+    @server.tool()
+    @_readable_errors
+    def record_workout(
+        title: str,
+        exercises: list[dict[str, Any]],
+        on_date: str | None = None,
+        start_time: str | None = None,
+        duration_minutes: int = 30,
+        status: Literal["done", "partial"] = "done",
+        note: str | None = None,
+        completed_exercises: list[str] | None = None,
+        pain: int | None = None,
+        swelling: Literal["none", "mild", "moderate", "severe"] | None = None,
+        area: str = "knee",
+    ) -> dict[str, Any]:
+        """Save a workout that already happened but wasn't planned. It's always saved; anything a planned
+        session would have refused (a restricted or unapproved exercise) comes back as a warning to raise.
+
+        Args:
+            title: Short name, like Evening rehab.
+            exercises: Each {"exercise_id": ..., "sets": 3, "reps": "15", "load": "..."}.
+            on_date: YYYY-MM-DD; leave out for today.
+            start_time: 24-hour HH:MM; can be left out for today (it ended just now).
+            duration_minutes: How long it took.
+            status: done, or partial with completed_exercises.
+            note: How it went.
+            completed_exercises: For partial: exercise ids that were done.
+            pain: 0 to 10 afterwards, if the user said.
+            swelling: Afterwards, if the user said.
+            area: Body area for pain and swelling.
+        """
+        return storage.record_workout(title, exercises, on_date, start_time, duration_minutes, status, note,
+                                      completed_exercises, pain, swelling, area)
+
+    @server.tool()
+    @_readable_errors
+    def add_appointment(
+        on_date: str, with_whom: str, start_time: str | None = None, purpose: str | None = None
+    ) -> dict[str, Any]:
+        """Save a doctor or physio appointment. With calendar writing on, a reminder to prepare goes in the
+        Workouts calendar at 20:00 the evening before."""
+        return storage.add_appointment(on_date, with_whom, start_time, purpose)
+
+    @server.tool()
+    @_readable_errors
+    def update_appointment(
+        appointment_id: int,
+        on_date: str | None = None,
+        start_time: str | None = None,
+        with_whom: str | None = None,
+        purpose: str | None = None,
+        status: Literal["upcoming", "done", "cancelled"] | None = None,
+        outcome: str | None = None,
+    ) -> dict[str, Any]:
+        """Move or cancel an appointment, or after it, mark it done with what the doctor said in outcome."""
+        return storage.update_appointment(appointment_id, on_date, start_time, with_whom, purpose, status, outcome)
+
+    @server.tool(annotations=READ_ONLY)
+    @_readable_errors
+    def list_appointments(include_past: bool = False) -> dict[str, Any]:
+        """Upcoming appointments, or all of them with outcomes."""
+        return storage.list_appointments(include_past)
+
+    @server.tool()
+    @_readable_errors
+    def add_visit_note(
+        text: str, kind: Literal["question", "concern", "update"] = "question", appointment_id: int | None = None
+    ) -> dict[str, Any]:
+        """Save something to raise with the doctor: a question, a concern (symptom, clicking, giving way) or an
+        update. Use it whenever the user mentions one, unprompted. Written in the user's words, with dates."""
+        return storage.add_visit_note(text, kind, appointment_id)
+
+    @server.tool(annotations=READ_ONLY)
+    @_readable_errors
+    def list_visit_notes(include_resolved: bool = False) -> dict[str, Any]:
+        """Points saved for the doctor that haven't been answered yet."""
+        return storage.list_visit_notes(include_resolved)
+
+    @server.tool()
+    @_readable_errors
+    def resolve_visit_note(note_id: int, answer: str | None = None) -> dict[str, Any]:
+        """Mark a point as dealt with, with the doctor's answer."""
+        return storage.resolve_visit_note(note_id, answer)
+
+    @server.tool()
+    @_readable_errors
+    def visit_report(appointment_id: int | None = None, open_file: bool = False) -> dict[str, Any]:
+        """Prepare for a doctor visit (default: the next one). Covers the time since the last visit: talking points
+        generated from the data, the user's saved notes, rehab done against prescription, pain and swelling,
+        measurements, rehab items waiting for approval and current restrictions. Also saves a printable page to
+        show the doctor; open_file opens it in the browser."""
+        return storage.visit_report(appointment_id, open_file)
 
     # -- Mac Calendar --
 

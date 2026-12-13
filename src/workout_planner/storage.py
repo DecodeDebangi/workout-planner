@@ -12,6 +12,7 @@ from workout_planner.config import Settings
 from workout_planner.db import connect, migrate, transaction
 from workout_planner.errors import PlannerError
 from workout_planner.library import KINDS, TAGS, load_library
+from workout_planner.recovery import PREP_TIME, RecoveryMixin
 from workout_planner.validation import (
     WEEKDAYS,
     check_range,
@@ -48,7 +49,7 @@ def _weekday_name(day: date) -> str:
     return WEEKDAYS[day.weekday()].capitalize()
 
 
-class Storage:
+class Storage(RecoveryMixin):
     def __init__(
         self, settings: Settings, now: Callable[[], datetime] = datetime.now, calendar: Calendar | None = None
     ) -> None:
@@ -392,7 +393,29 @@ class Storage:
                     "notes": "\n".join(lines),
                     "alert_minutes": config["alert_minutes"] if row["status"] == "planned" and start > now else None,
                 })
-        if not upserts and not deletes:
+            for row in conn.execute("SELECT * FROM appointments WHERE calendar_pending = 1"):
+                day = date.fromisoformat(row["on_date"])
+                if row["status"] == "upcoming" and day > now.date():
+                    eve = (day - timedelta(days=1)).isoformat()
+                    when = f" at {row['start_time']}" if row["start_time"] else ""
+                    upserts.append({
+                        "key": f"a{row['id']}",
+                        "event_id": row["calendar_event_id"],
+                        "title": "Prepare for tomorrow's visit: ask Claude for your visit report",
+                        "start": f"{eve}T{PREP_TIME}",
+                        "end": f"{eve}T{format_time(parse_time(PREP_TIME) + 15)}",
+                        "notes": f"{row['with_whom']}{when}" + (f": {row['purpose']}" if row["purpose"] else "")
+                                 + "\n\nSay: \"Prepare my visit report\". Added by workout-planner.",
+                        "alert_minutes": 0,
+                    })
+                elif row["calendar_event_id"]:
+                    deletes.append(row["calendar_event_id"])
+            appointment_done = [
+                row[0] for row in conn.execute(
+                    "SELECT id FROM appointments WHERE calendar_pending = 1"
+                    " AND NOT (status = 'upcoming' AND on_date > ?)", (now.date().isoformat(),))
+            ]
+        if not upserts and not deletes and not appointment_done:
             return None
         try:
             result = self.calendar.apply(config["workout_calendar_id"], upserts, deletes)
@@ -400,9 +423,15 @@ class Storage:
             return f"Saved here, but the Workouts calendar wasn't updated ({error}). It retries on the next change or sync_calendar."
         with self._db() as conn, transaction(conn):
             for key, event_id in result.get("events", {}).items():
+                table = "appointments" if key.startswith("a") else "sessions"
                 conn.execute(
-                    "UPDATE sessions SET calendar_event_id = ?, calendar_pending = 0 WHERE id = ?", (event_id, int(key))
+                    f"UPDATE {table} SET calendar_event_id = ?, calendar_pending = 0 WHERE id = ?",
+                    (event_id, int(key.lstrip("a"))),
                 )
+            conn.executemany(
+                "UPDATE appointments SET calendar_event_id = NULL, calendar_pending = 0 WHERE id = ?",
+                [(i,) for i in appointment_done],
+            )
             conn.executemany("DELETE FROM calendar_deletions WHERE event_id = ?", [(e,) for e in deletes])
             conn.execute(
                 "UPDATE settings SET value = ? WHERE key = 'workout_calendar_id'", (result.get("calendar_id") or "",)
@@ -491,6 +520,10 @@ class Storage:
                 if self._calendar_config(conn)["write"] and ({"calendar_write", "calendar_alert_minutes"} & set(updates)):
                     conn.execute(
                         "UPDATE sessions SET calendar_pending = 1 WHERE on_date >= ? AND status = 'planned'",
+                        (self.today().isoformat(),),
+                    )
+                    conn.execute(
+                        "UPDATE appointments SET calendar_pending = 1 WHERE on_date > ? AND status = 'upcoming'",
                         (self.today().isoformat(),),
                     )
         warnings = (
@@ -890,8 +923,12 @@ class Storage:
         duration: int,
         exercises: list[dict],
         exclude_id: int | None = None,
+        record: bool = False,
     ) -> tuple[list[tuple], list[str]]:
-        """Return the rows for session_items and any warnings, or raise with every problem found."""
+        """Return the rows for session_items and any warnings, or raise with every problem found.
+
+        In record mode the workout already happened, so problems become warnings instead.
+        """
         settings = self._settings(conn)
         end = start + duration
         problems, warnings = [], []
@@ -936,7 +973,9 @@ class Storage:
                 clean_text(entry.get("reps"), "reps", 60),
                 clean_text(entry.get("load"), "load", 60),
             ))
-        if problems:
+        if problems and record:
+            warnings += [f"Recorded, but note: {problem}" for problem in problems]
+        elif problems:
             raise PlannerError("Not scheduled:\n- " + "\n- ".join(problems))
         recent = conn.execute(
             "SELECT on_date, area, pain, swelling FROM symptom_logs WHERE on_date BETWEEN ? AND ?"
@@ -1007,6 +1046,57 @@ class Storage:
                 self._mark_for_calendar(conn, session_id)
             session = self._session(conn, self._get_session_row(conn, session_id))
         return self._with_warnings({"session": session, "warnings": warnings}, read_warning, self._push_calendar())
+
+    def record_workout(
+        self,
+        title: str,
+        exercises: list[dict],
+        on_date: str | None = None,
+        start_time: str | None = None,
+        duration_minutes: int = 30,
+        status: str = "done",
+        note: str | None = None,
+        completed_exercises: list[str] | None = None,
+        pain: int | None = None,
+        swelling: str | None = None,
+        area: str = "knee",
+    ) -> dict[str, Any]:
+        """Save a workout that wasn't planned, after it happened."""
+        day = parse_date(on_date, self.today(), "on_date")
+        if day > self.today():
+            raise PlannerError("record_workout is for workouts that already happened; use schedule_session to plan.")
+        if status not in ("done", "partial"):
+            raise PlannerError("status must be done or partial.")
+        check_range(duration_minutes, "duration_minutes", 5, 300)
+        title = clean_text(title, "title", 100, required=True)
+        if not exercises:
+            raise PlannerError("A workout needs at least one exercise.")
+        if start_time:
+            start = parse_time(start_time, "start_time")
+        elif day == self.today():
+            now = self._now()
+            start = max(now.hour * 60 + now.minute - duration_minutes, 0)
+        else:
+            raise PlannerError("For an earlier day, give start_time (roughly is fine).")
+        start = min(start, 24 * 60 - 1 - duration_minutes)
+        if day == self.today() and start > self._now().hour * 60 + self._now().minute:
+            raise PlannerError("That start time hasn't happened yet today.")
+        with self._db() as conn:
+            with transaction(conn):
+                items, warnings = self._validate_session(conn, day, start, duration_minutes, exercises, record=True)
+                session_id = conn.execute(
+                    "INSERT INTO sessions (on_date, start_time, duration_minutes, title, created_at)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (day.isoformat(), format_time(start), duration_minutes, title, self._now().isoformat()),
+                ).lastrowid
+                conn.executemany(
+                    "INSERT INTO session_items (session_id, position, exercise_id, sets, reps, load)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    [(session_id, *item) for item in items],
+                )
+        logged = self.log_session(session_id, status, note, completed_exercises, pain, swelling, area)
+        logged["warnings"] = warnings
+        return logged
 
     def update_session(
         self,
@@ -1191,6 +1281,12 @@ class Storage:
             ]
             restrictions = sorted(self._active_restrictions(conn, self.today()))
             clashes = self._clashes(conn, max(monday, self.today()), sunday)
+            appointments = [
+                self._appointment(row) for row in conn.execute(
+                    "SELECT * FROM appointments WHERE status = 'upcoming' AND on_date BETWEEN ? AND ?"
+                    " ORDER BY on_date", (self.today().isoformat(), (self.today() + timedelta(days=7)).isoformat()))
+            ]
+            open_notes = conn.execute("SELECT count(*) FROM visit_notes WHERE resolved_on IS NULL").fetchone()[0]
         return self._with_warnings({
             "week": f"{monday.isoformat()} to {sunday.isoformat()}",
             "today": self.today().isoformat(),
@@ -1199,6 +1295,8 @@ class Storage:
             "rehab_coverage": coverage,
             "active_restrictions": restrictions,
             "clashes": clashes,
+            "appointments_next_7_days": appointments,
+            "open_points_for_doctor": open_notes,
         }, warning)
 
     def progress(self, start_date: str | None = None, end_date: str | None = None) -> dict[str, Any]:

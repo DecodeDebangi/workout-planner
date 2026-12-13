@@ -8,6 +8,8 @@ It's an [MCP server](https://modelcontextprotocol.io): it adds tools to Claude D
 - Exercises with a movement you aren't cleared for (jumping, deep knee bends, pivoting…) are refused.
 - Rehab is only scheduled once you've told Claude your doctor or physio approved it. Changing the dose of an approved item sends it back for approval.
 
+It also keeps a recovery record for doctor visits: what you did after each workout, pain and swelling, measurements such as knee bend, and anything you mention that your doctor should hear. Before an appointment it builds a list of points to raise and a printable report to show the doctor.
+
 It can also sync with the Mac's Calendar app: meetings in the calendars you choose block workout time, and planned sessions go into a **Workouts** calendar with a reminder, so they reach your phone through iCloud.
 
 Everything stays in a SQLite file on your Mac. Nothing is sent anywhere, apart from demo images, which load from GitHub when you open an exercise.
@@ -34,6 +36,10 @@ Then try:
 - "Show me how to do a goblet squat." / "Show me my week."
 - "Skipped today, late meeting. Knee pain 3, a bit swollen. Reshuffle the rest of the week."
 - "How did the last four weeks go?"
+- "Just did 3×15 heel slides and 10 minutes on the bike. Pain 3, a bit swollen. The knee clicked on the stairs again."
+- "Physio measured my knee bend at 118° today."
+- "I have a review with Dr Rao on 15 December at 11:30." … then the day before: "Prepare my visit report."
+- "The doctor said I can start the bike with resistance and running in January."
 - "Read busy times from my Work calendar and put my sessions in my calendar with a 15-minute reminder."
 
 ## Tools
@@ -47,12 +53,29 @@ Then try:
 | `set_restriction`, `lift_restriction`, `list_restrictions` | Movements you aren't cleared for yet |
 | `schedule_session`, `update_session`, `delete_session` | Plan sessions, checked against all of the above |
 | `log_session`, `log_symptoms` | Done, partial or skipped; pain 0–10 and swelling |
+| `record_workout` | Save a workout that wasn't planned, after the fact |
+| `set_recovery_profile`, `log_measurement`, `measurement_history` | Surgery date and side; knee bend, straightening, thigh size, balance and custom measures with trends |
+| `add_appointment`, `update_appointment`, `list_appointments` | Doctor and physio visits, and what was said |
+| `add_visit_note`, `list_visit_notes`, `resolve_visit_note` | Questions and concerns saved for the next visit |
+| `visit_report` | Talking points and a printable report covering the time since the last visit |
 | `get_week`, `progress` | The week with rehab coverage; exact counts over a period |
 | `show_exercise`, `show_week` | In-chat panels: a looping start-to-end demo with steps and video, and the week as a timeline |
 | `calendar_status`, `set_calendar_sync`, `sync_calendar` | Mac Calendar: which calendars count as busy, writing sessions to the Workouts calendar, clashes with new meetings |
 | `backup_status` | Whether automatic backups are working |
 
 The panels use MCP Apps. Clients without it still get the same information as text.
+
+## Doctor visits
+
+While you log workouts, Claude saves anything worth raising (a new symptom, clicking, the knee giving way, a question) as a visit note. Before an appointment, `visit_report` covers the time since the last visit and lists, by fixed rules, so nothing depends on Claude remembering:
+
+- your saved questions and concerns;
+- rehab items waiting for approval, and restrictions to ask about;
+- pain going up or down, days with pain of 5 or more, moderate or severe swelling;
+- rehab done well short of the prescription, and missed sessions with the reasons you gave;
+- measurement changes, and core measurements missing or older than two weeks.
+
+Claude adds its own pointers on top. The report is also saved as a printable page in the data folder's `reports` folder (`visit-<date>.html`). With calendar writing on, a reminder to prepare appears in the Workouts calendar at 20:00 the evening before. After the visit, tell Claude what was said and it updates the plan.
 
 ## Calendar sync
 
