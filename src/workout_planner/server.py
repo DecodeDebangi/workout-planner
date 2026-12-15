@@ -42,7 +42,8 @@ You aren't a doctor: suggest checking with their doctor or physio when symptoms 
 
 Mac Calendar: if the user wants it, set_calendar_sync chooses calendars to read busy times from \
 (meetings then block workouts automatically) and can write sessions to a Workouts calendar with \
-an alert. free_slots, get_week and scheduling refresh busy times on their own. When results \
+an alert. Its reminder_style and reminder_lines make the event titles motivating; offer to write \
+fresh lines when the user is bored of them. free_slots, get_week and scheduling refresh busy times on their own. When results \
 include clashes (a meeting added after planning), offer to move those sessions. Mention any \
 calendar_warnings.
 
@@ -529,6 +530,8 @@ def create_server(storage: Storage) -> MCPServer:
         read_calendars: list[str] | None = None,
         write_sessions: bool | None = None,
         alert_minutes: int | None = None,
+        reminder_style: Literal["plain", "cheer", "savage"] | None = None,
+        reminder_lines: list[str] | None = None,
     ) -> dict[str, Any]:
         """Turn on or change Mac Calendar sync. The first time, macOS asks the user to allow access.
 
@@ -538,8 +541,12 @@ def create_server(storage: Storage) -> MCPServer:
             write_sessions: Add planned sessions to a Workouts calendar (created if needed) and keep them
                 updated when sessions change or are logged.
             alert_minutes: Reminder before each planned session; 0 for an alert at the start time.
+            reminder_style: How planned sessions are titled: plain (just the name), cheer (encouraging) or savage
+                (funny and harsh). After a bad knee report, the titles switch to "go easy" by themselves.
+            reminder_lines: The user's own lines, up to 80 characters each, mixed in with the built-in ones.
+                Replaces their previous lines; [] removes them. Never write one that urges training through pain.
         """
-        return storage.set_calendar_sync(read_calendars, write_sessions, alert_minutes)
+        return storage.set_calendar_sync(read_calendars, write_sessions, alert_minutes, reminder_style, reminder_lines)
 
     @server.tool()
     @_readable_errors

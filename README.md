@@ -41,6 +41,7 @@ Then try:
 - "Physio measured my knee bend at 118° today."
 - "I have a review with Dr Rao on 15 December at 11:30." … then the day before: "Prepare my visit report."
 - "The doctor said I can start the bike with resistance and running in January."
+- "Make my workout reminders savage, and add this line: …"
 - "Read busy times from my Work calendar and put my sessions in my calendar with a 15-minute reminder."
 
 ## Tools
@@ -91,6 +92,7 @@ Or just ask Claude to turn calendar sync on, and macOS shows the same prompt.
 
 - **Reading:** events in the chosen calendars block time, except all-day events, events marked free and invitations you declined. Busy times are re-read when they're more than 15 minutes old. If a meeting lands on a planned session, `get_week` and `sync_calendar` list it as a clash.
 - **Writing:** sessions go to a Workouts calendar in iCloud (created on first use), with an alert before planned ones. Logging marks them ✓, ◐ or ✗, and moving or deleting a session updates the event. If Calendar can't be reached, the session is still saved and the event is written on the next change or `sync_calendar`.
+- **Motivating titles:** ask for `cheer` or `savage` reminders and a planned session shows up as "Fix your knee today, arthritis is coming · Rehab". You can add your own lines. After a bad knee report (pain of 5 or more, or moderate or severe swelling), the next two days say "go easy" instead. The default is `plain`.
 - Access is tied to the exact helper build, so when an update changes the helper, macOS asks again.
 - Only calendars in the Calendar app can be read. If your work calendar is only in Outlook or Google on the web, add that account in System Settings > Internet Accounts first.
 

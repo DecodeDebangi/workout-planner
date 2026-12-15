@@ -12,6 +12,7 @@ from workout_planner.config import Settings
 from workout_planner.db import connect, migrate, transaction
 from workout_planner.errors import PlannerError
 from workout_planner.library import KINDS, TAGS, load_library
+from workout_planner.nudges import STYLES, pick_line
 from workout_planner.recovery import PREP_TIME, RecoveryMixin
 from workout_planner.validation import (
     WEEKDAYS,
@@ -307,6 +308,8 @@ class Storage(RecoveryMixin):
             "read": json.loads(settings["calendar_read"]),
             "write": settings["calendar_write"] == "1",
             "alert_minutes": int(settings["calendar_alert_minutes"]),
+            "reminder_style": settings["reminder_style"],
+            "reminder_lines": json.loads(settings["reminder_lines"]),
             "workout_calendar_id": settings["workout_calendar_id"] or None,
         }
 
@@ -387,7 +390,7 @@ class Storage(RecoveryMixin):
                 upserts.append({
                     "key": str(row["id"]),
                     "event_id": row["calendar_event_id"],
-                    "title": STATUS_MARK[row["status"]] + row["title"],
+                    "title": self._event_title(conn, row, config),
                     "start": f"{row['on_date']}T{row['start_time']}",
                     "end": f"{row['on_date']}T{session['end']}",
                     "notes": "\n".join(lines),
@@ -438,6 +441,25 @@ class Storage(RecoveryMixin):
             )
         return None
 
+    def _event_title(self, conn: sqlite3.Connection, row: sqlite3.Row, config: dict[str, Any]) -> str:
+        """The session's name, with a motivating line first while it's still to be done."""
+        if row["status"] != "planned":
+            return STATUS_MARK[row["status"]] + row["title"]
+        has_rehab = conn.execute(
+            "SELECT 1 FROM session_items i JOIN exercises e ON e.id = i.exercise_id WHERE i.session_id = ?"
+            " AND (e.kind = 'rehab' OR e.id IN (SELECT exercise_id FROM rehab_items)) LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        day = date.fromisoformat(row["on_date"])
+        latest = conn.execute(
+            "SELECT pain, swelling FROM symptom_logs WHERE on_date BETWEEN ? AND ? ORDER BY on_date DESC, id DESC LIMIT 1",
+            ((day - timedelta(days=2)).isoformat(), day.isoformat()),
+        ).fetchone()
+        sore = bool(latest) and (latest["pain"] >= 5 or latest["swelling"] in ("moderate", "severe"))
+        line = pick_line(config["reminder_style"], config["reminder_lines"], row["id"], bool(has_rehab),
+                         parse_time(row["start_time"]), sore)
+        return f"{line} · {row['title']}" if line else row["title"]
+
     def _mark_for_calendar(self, conn: sqlite3.Connection, session_id: int) -> None:
         if self._calendar_config(conn)["write"]:
             conn.execute("UPDATE sessions SET calendar_pending = 1 WHERE id = ?", (session_id,))
@@ -453,10 +475,16 @@ class Storage(RecoveryMixin):
             config = self._calendar_config(conn)
             pending = conn.execute("SELECT count(*) FROM sessions WHERE calendar_pending = 1").fetchone()[0]
             last = conn.execute("SELECT max(synced_at) FROM calendar_synced_days").fetchone()[0]
+            next_titles = [self._event_title(conn, row, config) for row in conn.execute(
+                "SELECT * FROM sessions WHERE status = 'planned' AND on_date >= ? ORDER BY on_date, start_time LIMIT 5",
+                (self.today().isoformat(),))]
         result: dict[str, Any] = {
             "reading_busy_times_from": [entry["title"] for entry in config["read"]],
             "writing_sessions_to_workouts_calendar": config["write"],
             "alert_minutes_before": config["alert_minutes"],
+            "reminder_style": config["reminder_style"],
+            "own_reminder_lines": config["reminder_lines"],
+            "next_reminder_titles": next_titles,
             "sessions_waiting_to_be_written": pending,
             "last_read": last,
         }
@@ -476,6 +504,8 @@ class Storage(RecoveryMixin):
         read_calendars: list[str] | None = None,
         write_sessions: bool | None = None,
         alert_minutes: int | None = None,
+        reminder_style: str | None = None,
+        reminder_lines: list[str] | None = None,
     ) -> dict[str, Any]:
         self._require_calendar()
         access = self.calendar.status()
@@ -510,6 +540,17 @@ class Storage(RecoveryMixin):
                 updates["calendar_write"] = "1" if write_sessions else "0"
             if alert_minutes is not None:
                 updates["calendar_alert_minutes"] = str(check_range(alert_minutes, "alert_minutes", 0, 240))
+            if reminder_style is not None:
+                if reminder_style not in STYLES:
+                    raise PlannerError(f"reminder_style must be one of {', '.join(STYLES)}.")
+                updates["reminder_style"] = reminder_style
+            if reminder_lines is not None:
+                if len(reminder_lines) > 50:
+                    raise PlannerError("Keep it to 50 reminder lines.")
+                updates["reminder_lines"] = json.dumps(
+                    [clean_text(line, "reminder line", 80, required=True) for line in reminder_lines],
+                    ensure_ascii=False,
+                )
             if not updates:
                 raise PlannerError("Nothing to change.")
             with transaction(conn):
@@ -517,7 +558,7 @@ class Storage(RecoveryMixin):
                 if "calendar_read" in updates:
                     conn.execute("DELETE FROM calendar_busy")
                     conn.execute("DELETE FROM calendar_synced_days")
-                if self._calendar_config(conn)["write"] and ({"calendar_write", "calendar_alert_minutes"} & set(updates)):
+                if self._calendar_config(conn)["write"] and (set(updates) - {"calendar_read"}):
                     conn.execute(
                         "UPDATE sessions SET calendar_pending = 1 WHERE on_date >= ? AND status = 'planned'",
                         (self.today().isoformat(),),
@@ -1212,6 +1253,13 @@ class Storage(RecoveryMixin):
             (day.isoformat(), clean_text(area, "area", 40, required=True).lower(), pain, swelling,
              clean_text(note, "note", 1000), session_id, self._now().isoformat()),
         )
+        config = self._calendar_config(conn)
+        if config["write"] and config["reminder_style"] != "plain":
+            # A sore knee softens the titles of the next two days; a good report brings them back.
+            conn.execute(
+                "UPDATE sessions SET calendar_pending = 1 WHERE status = 'planned' AND on_date BETWEEN ? AND ?",
+                (max(day, self.today()).isoformat(), (day + timedelta(days=2)).isoformat()),
+            )
 
     def log_symptoms(
         self, pain: int, swelling: str = "none", area: str = "knee",
@@ -1222,7 +1270,10 @@ class Storage(RecoveryMixin):
             raise PlannerError("Symptoms can't be logged for a future date.")
         with self._db() as conn, transaction(conn):
             self._insert_symptoms(conn, day, area, pain, swelling, note, None)
-        return {"logged": {"date": day.isoformat(), "area": area.lower(), "pain": pain, "swelling": swelling}}
+        return self._with_warnings(
+            {"logged": {"date": day.isoformat(), "area": area.lower(), "pain": pain, "swelling": swelling}},
+            self._push_calendar(),
+        )
 
     # -- overviews --------------------------------------------------------------------------
 
