@@ -29,6 +29,7 @@ uv run workout-planner-admin setup
 
 Then try:
 
+- "What's on today?" (Claude also checks this by itself at the start of a workout chat.)
 - "I work 9 to 6 on weekdays with a 45-minute commute. When can I work out this week?"
 - "My physio gave me heel slides, 3×15 daily. Here's the video: …" then "the doctor approved it today"
 - "No jumping or running until my 6-month review in February."
@@ -46,6 +47,7 @@ Then try:
 
 | Tool | What it does |
 |---|---|
+| `today_check_in` | Called at the start of a chat: today's sessions, unlogged sessions, a recent bad knee day, daily rehab missing from today, appointments soon or not yet recorded, restrictions about to end, calendar clashes |
 | `get_availability`, `set_availability`, `add_busy_block`, `remove_busy_block` | Office hours, commute buffers, one-off busy times, holidays, lasting preferences |
 | `free_slots` | Free time each day around busy blocks and planned sessions |
 | `search_exercises`, `get_exercise`, `add_exercise`, `update_exercise` | About 870 library exercises plus your own (with video links), movement tags |

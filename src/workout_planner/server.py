@@ -20,6 +20,10 @@ from workout_planner.ui import add_ui
 INSTRUCTIONS = """Plans the user's workouts and rehab around their working hours. You do the \
 planning; these tools store the plan and enforce the rules.
 
+At the start of any conversation about workouts, rehab or the knee, call today_check_in first and \
+bring up its flags briefly, most important first (a bad knee day before anything else). Don't \
+repeat it later in the same conversation unless the user asks what's on.
+
 Start planning by calling get_availability and get_week. If availability isn't set up, ask about \
 office hours, commute and gym days first. Use free_slots to find times rather than guessing, and \
 save lasting preferences (morning person, gym days, equipment at home) with set_availability's \
@@ -78,6 +82,15 @@ def _readable_errors[**P, R](function: Callable[P, R]) -> Callable[P, R]:
 def create_server(storage: Storage) -> MCPServer:
     apps = add_ui(storage, _readable_errors)
     server = MCPServer("workout-planner", instructions=INSTRUCTIONS, extensions=[apps])
+
+    @server.tool(annotations=READ_ONLY)
+    @_readable_errors
+    def today_check_in() -> dict[str, Any]:
+        """Call at the start of a conversation: today's sessions and timing, past sessions not logged, the latest
+        knee report and any recent bad day, daily rehab missing from today, appointments in the next 3 days or
+        not yet recorded, restrictions about to end, calendar clashes, and free time left today. flags lists
+        what to bring up."""
+        return storage.check_in()
 
     # -- availability --
 

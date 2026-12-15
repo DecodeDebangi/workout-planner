@@ -1369,3 +1369,116 @@ class Storage(RecoveryMixin):
             "symptoms_by_week": weekly_symptoms,
             "note": "Figures are counted by the server; quote them rather than recalculating.",
         }
+
+    # -- daily check-in ---------------------------------------------------------------------
+
+    def check_in(self) -> dict[str, Any]:
+        """Everything worth raising at the start of a chat, with each item already worded as a flag."""
+        now = self._now()
+        today = now.date()
+        minute = now.hour * 60 + now.minute
+        read_warning = self._refresh_busy(today, today + timedelta(days=1))
+        flags: list[str] = []
+        with self._db() as conn:
+            sessions = [self._session(conn, row) for row in conn.execute(
+                "SELECT * FROM sessions WHERE on_date = ? ORDER BY start_time", (today.isoformat(),))]
+            for session in sessions:
+                if session["status"] == "planned":
+                    starts = parse_time(session["start"])
+                    session["timing"] = (
+                        "finished, not logged yet" if parse_time(session["end"]) <= minute
+                        else "in progress" if starts <= minute else f"starts in {starts - minute} minutes"
+                    )
+
+            unlogged = [
+                {"session_id": row["id"], "date": row["on_date"], "start": row["start_time"], "title": row["title"]}
+                for row in conn.execute(
+                    "SELECT * FROM sessions WHERE status = 'planned' AND on_date BETWEEN ? AND ? ORDER BY on_date, start_time",
+                    ((today - timedelta(days=7)).isoformat(), today.isoformat()),
+                )
+                if row["on_date"] < today.isoformat()
+                or parse_time(row["start_time"]) + row["duration_minutes"] <= minute
+            ]
+            if unlogged:
+                flags.append(f"{len(unlogged)} past session(s) not logged yet: ask how they went or whether they were skipped.")
+
+            latest = conn.execute(
+                "SELECT on_date, area, pain, swelling, note FROM symptom_logs ORDER BY on_date DESC, id DESC LIMIT 1"
+            ).fetchone()
+            recent_bad = conn.execute(
+                "SELECT on_date, area, pain, swelling, note FROM symptom_logs WHERE on_date >= ?"
+                " AND (pain >= 5 OR swelling IN ('moderate', 'severe')) ORDER BY on_date DESC, id DESC LIMIT 1",
+                ((today - timedelta(days=2)).isoformat(),),
+            ).fetchone()
+            symptoms: dict[str, Any] = {"latest": dict(latest) if latest else None}
+            if latest:
+                symptoms["days_since_last_log"] = (today - date.fromisoformat(latest["on_date"])).days
+            if recent_bad:
+                flags.append(
+                    f"{recent_bad['area'].capitalize()} was bad on {recent_bad['on_date']} (pain {recent_bad['pain']}/10, "
+                    f"swelling {recent_bad['swelling']}). Ask how it is today before any loading."
+                )
+            if not latest or symptoms["days_since_last_log"] >= 3:
+                flags.append("No pain or swelling logged for 3+ days: ask how the knee feels.")
+
+            daily_rehab = conn.execute(
+                "SELECT r.exercise_id, e.name FROM rehab_items r JOIN exercises e ON e.id = r.exercise_id"
+                " WHERE r.status = 'approved' AND r.times_per_week >= 7 ORDER BY e.name"
+            ).fetchall()
+            planned_today = {e["exercise_id"] for s in sessions if s["status"] != "skipped" for e in s["exercises"]}
+            missing = [row["name"] for row in daily_rehab if row["exercise_id"] not in planned_today]
+            if len(missing) > 4:
+                flags.append(f"{len(missing)} daily rehab exercises aren't in any session today "
+                             f"(such as {', '.join(missing[:3])}): ask whether they were done, or plan them.")
+            elif missing:
+                flags.append("Daily rehab not in any session today: " + ", ".join(missing) + ".")
+
+            appointments = [
+                self._appointment(row) for row in conn.execute(
+                    "SELECT * FROM appointments WHERE status = 'upcoming' AND on_date BETWEEN ? AND ? ORDER BY on_date",
+                    (today.isoformat(), (today + timedelta(days=3)).isoformat()))
+            ]
+            for appointment in appointments:
+                when = "today" if appointment["days_away"] == 0 else (
+                    "tomorrow" if appointment["days_away"] == 1 else f"in {appointment['days_away']} days")
+                flags.append(f"Appointment with {appointment['with']} {when}: offer to prepare the visit report.")
+            past_appointments = [
+                self._appointment(row) for row in conn.execute(
+                    "SELECT * FROM appointments WHERE status = 'upcoming' AND on_date < ? ORDER BY on_date",
+                    (today.isoformat(),))
+            ]
+            for appointment in past_appointments:
+                flags.append(f"The appointment with {appointment['with']} on {appointment['date']} isn't recorded: "
+                             "ask what the doctor said and update the plan.")
+            open_notes = conn.execute("SELECT count(*) FROM visit_notes WHERE resolved_on IS NULL").fetchone()[0]
+
+            ending = [
+                {"tag": row["tag"], "until": row["until_date"]}
+                for row in self._active_restrictions(conn, today).values()
+                if row["until_date"] and row["until_date"] <= (today + timedelta(days=7)).isoformat()
+            ]
+            for restriction in ending:
+                flags.append(f"The {restriction['tag'].replace('_', ' ')} restriction is set to end on "
+                             f"{restriction['until']}: check it's really cleared before planning it.")
+
+            clashes = self._clashes(conn, today, today + timedelta(days=1))
+            for clash in clashes:
+                flags.append(f"{clash['title']} on {clash['date']} at {clash['start']} now clashes with "
+                             f"{', '.join(clash['clashes_with'])}: offer to move it.")
+        profile = self.recovery_profile()
+        free_today = self.free_slots(today.isoformat(), days=1)["days"]
+        result = {
+            "now": now.strftime("%Y-%m-%d %H:%M"),
+            "weekday": _weekday_name(today),
+            "week_after_surgery": profile.get("week_after_surgery"),
+            "flags": flags,
+            "today_sessions": sessions,
+            "unlogged_sessions": unlogged,
+            "symptoms": symptoms,
+            "appointments_soon": appointments,
+            "open_points_for_doctor": open_notes,
+            "free_time_left_today": free_today[0]["free"] if free_today else [],
+        }
+        if not sessions and not flags:
+            result["flags"] = ["Nothing planned today and nothing pending."]
+        return self._with_warnings(result, read_warning)
